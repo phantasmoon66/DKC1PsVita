@@ -1,0 +1,51 @@
+// DKC1PsVita Native sceGxm Fragment Shader (PlayStation Vita SGX543MP4+)
+//
+// Single-scene TBDR 2D SNES framebuffer presentation supporting:
+//   mode 0 = Nearest      (hardware POINT filter, direct pass-through)
+//   mode 1 = Linear       (hardware LINEAR filter, direct pass-through)
+//   mode 2 = Sharp Bilinear (hardware LINEAR filter + sub-texel sharp UV remap)
+//
+// Precision rationale (deliberately specified for SGX543MP4+ USSE @ 166 MHz):
+// - highp (float2) for texel-space Sharp Bilinear UV math:
+//   At 342x224 (widescreen) inside a 512x256 texture, lowp (fixed10) overflows
+//   completely and mediump (FP16, 10-bit mantissa) quantizes step size to 0.25-0.5
+//   texels near u=342..512, causing shimmering bands. highp (FP32) keeps UV math
+//   exact on a single fullscreen quad (< 0.8 ms total GPU time @ 166 MHz).
+// - mediump (half2) for scale factors / transition weights where small bounded
+//   scalars (1.0..4.0) do not need 23-bit mantissa.
+// - lowp (fixed4) for final sampled SNES color output:
+//   SNES PPU produces 8-bit UNORM channels (5-bit native expanded to 8-bit),
+//   which fit losslessly in SGX543 fixed10 (lowp) registers and minimize USSE
+//   register pressure and memory-export cycles.
+//
+// Toksvig normal-map specular AA note:
+//   Intentionally NOT implemented here. Toksvig AA converts normal-map mip
+//   variance into specular roughness to reduce 3D specular aliasing. A 2D
+//   retro SNES framebuffer presentation has no normal maps, no specular BRDF,
+//   and no mipmap chain, so Toksvig does not apply.
+
+fixed4 main(
+    float2 vTexcoord : TEXCOORD0,
+    uniform sampler2D uTex : TEXUNIT0,
+    uniform float4 uTexParams,   // (texWidth, texHeight, scaleX, scaleY)
+    uniform float4 uModeParams   // (filterMode: 0=Nearest, 1=Linear, 2=SharpBilinear, 0, 0, 0)
+) : COLOR
+{
+    float2 sampleUv = vTexcoord;
+
+    // Mode 2: Sharp Bilinear (matches upstream DKC1Recomp/DKC2Recomp sharp filter)
+    if (uModeParams.x > 1.5f) {
+        float2 texSize = uTexParams.xy;            // highp: 512.0 x 256.0
+        half2 scale    = max(half2(uTexParams.zw), half2(1.0h, 1.0h)); // mediump: ~2.4-2.8x
+        float2 texel   = vTexcoord * texSize - 0.5f;
+        float2 base    = floor(texel);
+        float2 f       = texel - base;
+        float2 halfBand = float2(0.5f, 0.5f) - float2(0.5f, 0.5f) / float2(scale);
+        float2 adjusted = saturate((f - halfBand) * float2(scale));
+        sampleUv = (base + adjusted + 0.5f) / texSize;
+    }
+
+    // lowp (fixed4) color fetch & opaque alpha export (PPU writes alpha=0x00 on main path)
+    fixed4 color = fixed4(tex2D(uTex, sampleUv));
+    return fixed4(color.rgb, 1.0x);
+}

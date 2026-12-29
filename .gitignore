@@ -1,0 +1,40 @@
+# Build artifacts
+build/
+build-*/
+cmake-build-*/
+*.vpk
+*.velf
+*.self
+*.elf
+*.o
+*.a
+*.out
+*_param.sfo
+
+# Strictly NEVER commit ROMs, saves, captures, or generated ROM-derived C sources
+*.sfc
+*.smc
+*.swc
+*.fig
+*.srm
+*.sav
+*.state
+*.st0
+*.ips
+*.bps
+generated/
+captures/
+logs/
+saves/
+shaders_cache/
+*.gxp
+
+# Optional local upstream checkout (keep untracked unless intentionally managed)
+third_party/DKC1Recomp/
+
+# Editor / OS clutter
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~

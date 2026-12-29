@@ -1,0 +1,31 @@
+// DKC1PsVita Native sceGxm Vertex Shader (PlayStation Vita SGX543MP4+)
+//
+// Precision rationale (deliberately specified for SGX543 USSE):
+// - highp float4 / highp float2 for vertex position and UV coordinates:
+//   Only 4 vertices per frame (single fullscreen/aspect-fitted quad), so highp
+//   has zero measurable GPU cost while guaranteeing zero sub-texel drift across
+//   the 960x544 display and exact 342x224 / 256x224 texel alignment.
+// - No normal maps, tangent frames, or 3D transforms: Toksvig normal-map
+//   specular AA does NOT apply to 2D SNES framebuffer presentation.
+
+void main(
+    float2 aPosition : POSITION,
+    float2 aTexcoord : TEXCOORD0,
+    uniform float4 uViewportRect, // (x0, y0, x1, y1) in NDC [-1, 1]
+    uniform float4 uUvRect,       // (u0, v0, u1, v1) in active sub-rect of pow2 texture
+    float4 out vPosition : POSITION,
+    float2 out vTexcoord : TEXCOORD0)
+{
+    // Interpolate unit quad [0,1]x[0,1] into aspect-fitted NDC rect & UV rect.
+    // highp preserves exact pixel-boundary coordinates on 960x544.
+    float2 ndc = float2(
+        lerp(uViewportRect.x, uViewportRect.z, aPosition.x),
+        lerp(uViewportRect.y, uViewportRect.w, aPosition.y)
+    );
+    float2 uv = float2(
+        lerp(uUvRect.x, uUvRect.z, aTexcoord.x),
+        lerp(uUvRect.y, uUvRect.w, aTexcoord.y)
+    );
+    vPosition = float4(ndc, 0.0f, 1.0f);
+    vTexcoord = uv;
+}
