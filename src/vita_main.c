@@ -46,6 +46,9 @@
 #include "desktop_sram.h"
 #include "dkc1_game.h"
 #include "dkc1_video.h"
+
+extern void vita_host_bridge_init(void);
+extern void vita_host_bridge_shutdown(void);
 #endif
 
 typedef struct ParallelSynthCtx {
@@ -146,6 +149,7 @@ int main(int argc, char **argv) {
 
     bool running_full_game = false;
 #if defined(DKC1_VITA_HAS_ENGINE) && DKC1_VITA_HAS_ENGINE
+    vita_host_bridge_init();
     RtlRegisterGame(Dkc1GameInfo());
     Dkc1VideoSetWidescreen(true);
     Dkc1VideoSetAspect(kDkc1VideoAspect16x9);
@@ -237,7 +241,7 @@ int main(int argc, char **argv) {
 #if defined(DKC1_VITA_HAS_ENGINE) && DKC1_VITA_HAS_ENGINE && defined(DKC1_VITA_HAS_GENERATED) && DKC1_VITA_HAS_GENERATED
             for (uint32_t s = 0; s < steps; ++s) {
                 (void)RtlRunFrame((uint32_t)input.snes_mask);
-                if (g_fail || Dkc1LastLleResult() < 0) {
+                if (g_fail || !Dkc1LastLleResult()) {
                     vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_CPU, "recomp_frame_fault",
                                     "g_fail=%d lle=%d", (int)g_fail, Dkc1LastLleResult());
                     running = false;
@@ -394,6 +398,9 @@ int main(int argc, char **argv) {
 
     vita_memory_log_telemetry("shutdown");
     vita_audio_shutdown();
+#if defined(DKC1_VITA_HAS_ENGINE) && DKC1_VITA_HAS_ENGINE
+    vita_host_bridge_shutdown();
+#endif
     vita_gxm_shutdown();
     vita_media_shutdown();
     vita_cpu_shutdown();

@@ -23,6 +23,25 @@ static SceKernelLwMutexWork g_apu_mutex;
 static bool g_apu_mutex_init = false;
 #endif
 
+void vita_host_bridge_init(void) {
+#ifdef __vita__
+    if (!g_apu_mutex_init) {
+        if (sceKernelCreateLwMutex(&g_apu_mutex, "dkc1_apu_mtx", 0, 0, NULL) >= 0) {
+            g_apu_mutex_init = true;
+        }
+    }
+#endif
+}
+
+void vita_host_bridge_shutdown(void) {
+#ifdef __vita__
+    if (g_apu_mutex_init) {
+        sceKernelDeleteLwMutex(&g_apu_mutex);
+        g_apu_mutex_init = false;
+    }
+#endif
+}
+
 static void VitaSpcInitialize(SpcPlayer *player) { (void)player; }
 static void VitaSpcUpload(SpcPlayer *player, const uint8_t *data) {
     (void)player;
@@ -48,11 +67,6 @@ void NORETURN Die(const char *error) {
 
 void RtlApuLock(void) {
 #ifdef __vita__
-    if (!g_apu_mutex_init) {
-        if (sceKernelCreateLwMutex(&g_apu_mutex, "dkc1_apu_mtx", 0, 0, NULL) >= 0) {
-            g_apu_mutex_init = true;
-        }
-    }
     if (g_apu_mutex_init) {
         sceKernelLockLwMutex(&g_apu_mutex, 1, NULL);
     }

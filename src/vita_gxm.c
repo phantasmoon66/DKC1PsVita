@@ -61,7 +61,7 @@ static const char kPresentFragCg[] =
     "    float2 sampleUv = vTexcoord;\n"
     "    if (uModeParams.x > 1.5f) {\n"
     "        float2 texSize  = uTexParams.xy;\n"
-    "        half2  scale    = max(half2(uTexParams.zw), half2(1.0h, 1.0h));\n"
+    "        half2  scale    = max(half2(uTexParams.zw), half2(1.0, 1.0));\n"
     "        float2 texel    = vTexcoord * texSize - 0.5f;\n"
     "        float2 base     = floor(texel);\n"
     "        float2 f        = texel - base;\n"
@@ -70,7 +70,7 @@ static const char kPresentFragCg[] =
     "        sampleUv = (base + adjusted + 0.5f) / texSize;\n"
     "    }\n"
     "    fixed4 color = fixed4(tex2D(uTex, sampleUv));\n"
-    "    return fixed4(color.rgb, 1.0x);\n"
+    "    return fixed4(color.rgb, 1.0);\n"
     "}\n";
 
 typedef struct GxmQuadVertex {
@@ -503,6 +503,13 @@ bool vita_gxm_init(void) {
     if (!g_gxm.using_fallback_shader) {
         const SceGxmProgramParameter *attr_pos = sceGxmProgramFindParameterByName(v_prog, "aPosition");
         const SceGxmProgramParameter *attr_uv  = sceGxmProgramFindParameterByName(v_prog, "aTexcoord");
+        if (!attr_pos || !attr_uv) {
+            vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_GPU, "gxm_missing_vertex_attr",
+                            "vertex shader missing required attribute(s): aPosition=%p aTexcoord=%p",
+                            (const void *)attr_pos, (const void *)attr_uv);
+            vita_gxm_shutdown();
+            return false;
+        }
         SceGxmVertexAttribute attrs[2];
         memset(attrs, 0, sizeof(attrs));
         attrs[0].streamIndex    = 0;

@@ -36,7 +36,7 @@ fixed4 main(
     // Mode 2: Sharp Bilinear (matches upstream DKC1Recomp/DKC2Recomp sharp filter)
     if (uModeParams.x > 1.5f) {
         float2 texSize = uTexParams.xy;            // highp: 512.0 x 256.0
-        half2 scale    = max(half2(uTexParams.zw), half2(1.0h, 1.0h)); // mediump: ~2.4-2.8x
+        half2 scale    = max(half2(uTexParams.zw), half2(1.0, 1.0)); // mediump: ~2.4-2.8x
         float2 texel   = vTexcoord * texSize - 0.5f;
         float2 base    = floor(texel);
         float2 f       = texel - base;
@@ -47,5 +47,5 @@ fixed4 main(
 
     // lowp (fixed4) color fetch & opaque alpha export (PPU writes alpha=0x00 on main path)
     fixed4 color = fixed4(tex2D(uTex, sampleUv));
-    return fixed4(color.rgb, 1.0x);
+    return fixed4(color.rgb, 1.0);
 }
