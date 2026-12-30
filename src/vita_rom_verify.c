@@ -4,13 +4,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Expected DKC1 USA v1.0 headerless SHA-256 (matches upstream runner/verified_rom.c):
+/* Verified retail DKC1 USA v1.0 headerless SHA-256:
  * fa8cacf5bbfc39ee6bbaa557adf89133d60d42f6cf9e1db30d5a36a469f74d15 */
 static const uint8_t kDkc1UsaV10Sha256[32] = {
     0xfa, 0x8c, 0xac, 0xf5, 0xbb, 0xfc, 0x39, 0xee,
     0x6b, 0xba, 0xa5, 0x57, 0xad, 0xf8, 0x91, 0x33,
     0xd6, 0x0d, 0x42, 0xf6, 0xcf, 0x9e, 0x1d, 0xb3,
     0x0d, 0x5a, 0x36, 0xa4, 0x69, 0xf7, 0x4d, 0x15
+};
+
+/* Verified retail DKC1 Europe (En,Fr,De) v1.0 headerless SHA-256:
+ * dde314fea056445685b97f9c8b554d2be81ea1fe6ace935934592464908d05fb */
+static const uint8_t kDkc1EuropeV10Sha256[32] = {
+    0xdd, 0xe3, 0x14, 0xfe, 0xa0, 0x56, 0x44, 0x56,
+    0x85, 0xb9, 0x7f, 0x9c, 0x8b, 0x55, 0x4d, 0x2b,
+    0xe8, 0x1e, 0xa1, 0xfe, 0x6a, 0xce, 0x93, 0x59,
+    0x34, 0x59, 0x24, 0x64, 0x90, 0x8d, 0x05, 0xfb
 };
 
 static const uint32_t kSha256K[64] = {
@@ -118,6 +127,27 @@ void vita_sha256_to_hex(const uint8_t digest[32], char out_hex[65]) {
     out_hex[64] = '\0';
 }
 
+uint8_t vita_rom_stat78_for_region_code(uint8_t region_code) {
+    /* SNES HiROM country codes 0x02..0x0C are PAL (Europe, Sweden, Germany, etc.). */
+    return (region_code >= 0x02u && region_code <= 0x0Cu) ? 0x13u : 0x03u;
+}
+
+uint32_t vita_rom_read_nmi_vector(const uint8_t *payload, size_t payload_len) {
+    if (!payload || payload_len < 0x10000u) {
+        return 0x00A968u;
+    }
+    return (uint32_t)payload[DKC1_ROM_NATIVE_NMI_VEC_OFFSET] |
+           ((uint32_t)payload[DKC1_ROM_NATIVE_NMI_VEC_OFFSET + 1u] << 8);
+}
+
+const char *vita_rom_region_name(VitaRomRegion region) {
+    switch (region) {
+        case VITA_ROM_REGION_USA_V10:    return "USA v1.0 (NTSC 60Hz)";
+        case VITA_ROM_REGION_EUROPE_V10: return "Europe (En,Fr,De) v1.0 (PAL 50Hz)";
+        default:                         return "Unknown";
+    }
+}
+
 VitaRomStatus vita_rom_verify_buffer(const uint8_t *buf, size_t len,
                                      size_t *out_payload_offset,
                                      VitaRomVerifyResult *result) {
@@ -138,7 +168,14 @@ VitaRomStatus vita_rom_verify_buffer(const uint8_t *buf, size_t len,
     local.payload_size = payload;
     if (out_payload_offset) *out_payload_offset = skip;
 
-    vita_sha256(buf + skip, payload, local.sha256);
+    const uint8_t *rom = buf + skip;
+    if (payload >= 0x10000u) {
+        local.header_region_code = rom[DKC1_ROM_HIROM_REGION_OFFSET];
+        local.is_pal             = (vita_rom_stat78_for_region_code(local.header_region_code) == 0x13u);
+        local.nmi_vector_pc      = vita_rom_read_nmi_vector(rom, payload);
+    }
+
+    vita_sha256(rom, payload, local.sha256);
     vita_sha256_to_hex(local.sha256, local.sha256_hex);
 
     if (payload != DKC1_ROM_EXPECTED_SIZE) {
@@ -150,19 +187,31 @@ VitaRomStatus vita_rom_verify_buffer(const uint8_t *buf, size_t len,
         return local.status;
     }
 
-    if (memcmp(local.sha256, kDkc1UsaV10Sha256, 32u) != 0) {
+    if (memcmp(local.sha256, kDkc1UsaV10Sha256, 32u) == 0) {
+        local.region              = VITA_ROM_REGION_USA_V10;
+        local.is_pal              = false;
+        local.supports_widescreen = true;
+    } else if (memcmp(local.sha256, kDkc1EuropeV10Sha256, 32u) == 0) {
+        local.region              = VITA_ROM_REGION_EUROPE_V10;
+        local.is_pal              = true;
+        local.supports_widescreen = false; /* EU defaults to 4:3 (256x224) native */
+    } else {
         local.status = VITA_ROM_BAD_HASH;
         snprintf(local.message, sizeof(local.message),
-                 "ROM SHA-256 mismatch: got %.16s... expected %.16s... (DKC1 USA v1.0 required)",
-                 local.sha256_hex, DKC1_ROM_EXPECTED_SHA256_HEX);
+                 "ROM SHA-256 mismatch: got %.16s... (expected USA v1.0 %.16s... or Europe v1.0 %.16s...)",
+                 local.sha256_hex, DKC1_ROM_USA_V10_SHA256_HEX, DKC1_ROM_EUROPE_V10_SHA256_HEX);
         if (result) *result = local;
         return local.status;
     }
 
     local.status = VITA_ROM_OK;
     snprintf(local.message, sizeof(local.message),
-             "verified DKC1 USA v1.0 ROM (%zu bytes%s)",
-             payload, local.stripped_copier_header ? ", stripped 512B copier header" : "");
+             "verified DKC1 %s (%zu bytes, region=0x%02X, NMI=$%06X%s)",
+             vita_rom_region_name(local.region),
+             payload,
+             (unsigned)local.header_region_code,
+             (unsigned)local.nmi_vector_pc,
+             local.stripped_copier_header ? ", stripped 512B copier header" : "");
     if (result) *result = local;
     return VITA_ROM_OK;
 }
@@ -188,7 +237,7 @@ VitaRomStatus vita_rom_load_and_verify(const char *path,
     if (!fp) {
         local.status = VITA_ROM_MISSING;
         snprintf(local.message, sizeof(local.message),
-                 "ROM not found at %s (copy legally dumped DKC1 USA v1.0 .sfc here)", path);
+                 "ROM not found at %s (copy legally dumped DKC1 USA v1.0 or Europe v1.0 .sfc here)", path);
         if (result) *result = local;
         return local.status;
     }

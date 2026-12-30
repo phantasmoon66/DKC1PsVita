@@ -44,10 +44,14 @@ set(DKC1_VITA_PLATFORM_SOURCES
 # ==============================================================================
 if(VITA)
     include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
     option(VITA_USE_SHARK "Enable LGPL-3.0 vitaShaRK runtime Cg->GXP compiler + disk cache" ON)
     option(VITA_EMBED_FALLBACK_SHADERS "Embed LGPL-3.0 precompiled blit fallback shaders when libshacccg.suprx is absent" ON)
     option(DKC1_BUILD_ENGINE_LINK_CHECK "Also build DKC1PsVita_EngineStub.vpk when upstream DKC1Recomp is present without generated ROM C" ON)
+
+    set(DKC1_VITA_ROM_VARIANT "AUTO" CACHE STRING "Target ROM variant for full build (AUTO, USA, EU)")
+    set_property(CACHE DKC1_VITA_ROM_VARIANT PROPERTY STRINGS AUTO USA EU)
 
     set(DKC1_RECOMP_ROOT "" CACHE PATH "Path to upstream DKC1Recomp checkout (with snesrecomp submodule)")
     set(DKC1_SNESRECOMP_GEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated/snesrecomp" CACHE PATH
@@ -140,12 +144,25 @@ if(VITA)
     dkc1_package_vpk(DKC1PsVita_Smoke eboot_smoke.bin DKC1PsVita_Smoke.vpk "DKC1SMK01" "DKC1 Vita Smoke")
 
     # --------------------------------------------------------------------------
-    # Target 2: Full DKC1Recomp Engine Build (Full Playable VPK when generated C
-    #           exists, or ROM-less EngineStub Link-Check VPK otherwise)
+    # Target 2: Full DKC1Recomp Engine Build (USA or EU Playable VPK when
+    #           generated C exists, or ROM-less EngineStub Link-Check VPK)
     # --------------------------------------------------------------------------
     if(DKC1_RECOMP_ROOT AND EXISTS "${DKC1_RECOMP_ROOT}/snesrecomp/runner/runner.cmake")
         set(SNESRECOMP_ROOT "${DKC1_RECOMP_ROOT}/snesrecomp")
         include("${SNESRECOMP_ROOT}/runner/runner.cmake")
+
+        # Generate non-invasive build-dir dual-region copies of dkc1_game.c & ppu.c
+        # (NEVER modifies the upstream DKC1Recomp checkout!)
+        set(DKC1_PATCHED_DIR "${CMAKE_CURRENT_BINARY_DIR}/patched_upstream")
+        execute_process(
+            COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare_upstream_sources.py"
+                "${DKC1_RECOMP_ROOT}"
+                "${DKC1_PATCHED_DIR}"
+            RESULT_VARIABLE _PATCH_RC)
+        if(NOT _PATCH_RC EQUAL 0)
+            message(FATAL_ERROR "prepare_upstream_sources.py failed (rc=${_PATCH_RC})")
+        endif()
 
         set(DKC1_ENGINE_SOURCES ${SNESRECOMP_RUNNER_SOURCES})
         list(REMOVE_ITEM DKC1_ENGINE_SOURCES
@@ -153,11 +170,13 @@ if(VITA)
             "${SNESRECOMP_ROOT}/runner/src/host_report.c"
             "${SNESRECOMP_ROOT}/runner/src/launcher.c"
             "${SNESRECOMP_ROOT}/runner/src/launcher_cache.c"
-            "${SNESRECOMP_ROOT}/runner/src/launcher_picker.c")
+            "${SNESRECOMP_ROOT}/runner/src/launcher_picker.c"
+            "${SNESRECOMP_ROOT}/runner/src/snes/ppu.c")
+        list(APPEND DKC1_ENGINE_SOURCES "${DKC1_PATCHED_DIR}/ppu.c")
 
-        # Upstream DKC1 runner sources (desktop_sram.c replaced by Vita-native src/vita_sram.c)
+        # Upstream DKC1 runner sources (desktop_sram.c -> src/vita_sram.c, dkc1_game.c -> patched copy)
         set(DKC1_RUNNER_SOURCES
-            "${DKC1_RECOMP_ROOT}/runner/dkc1_game.c"
+            "${DKC1_PATCHED_DIR}/dkc1_game.c"
             "${DKC1_RECOMP_ROOT}/runner/dkc1_video.c"
             "${DKC1_RECOMP_ROOT}/runner/dkc1_baby_kong.c"
             "${DKC1_RECOMP_ROOT}/runner/dkc1_baby_kong_animation.c"
@@ -177,15 +196,53 @@ if(VITA)
         file(GLOB DKC1_GEN_SOURCES CONFIGURE_DEPENDS "${DKC1_SNESRECOMP_GEN_DIR}/*.c")
 
         if(DKC1_GEN_SOURCES)
-            message(STATUS "DKC1PsVita: Found user-generated snesrecomp sources -> building full playable DKC1PsVita.vpk")
-            set(_ENGINE_TARGET "DKC1PsVita")
-            set(_ENGINE_SELF   "eboot.bin")
-            set(_ENGINE_VPK    "DKC1PsVita.vpk")
-            set(_ENGINE_TID    "DKC1VITA1")
-            set(_ENGINE_NAME   "DKC1 PsVita")
-            set(_ENGINE_GEN    ${DKC1_GEN_SOURCES})
-            set(_HAS_GEN       1)
-            set(_BUILD_CFG     "vita-full")
+            # Detect whether USA-only dkc1_margin_proxy symbols exist in generated sources
+            set(_NEED_EU_MARGIN_STUBS TRUE)
+            foreach(_gfile IN LISTS DKC1_GEN_SOURCES)
+                if(EXISTS "${_gfile}")
+                    file(STRINGS "${_gfile}" _m1 REGEX "CODE_B58052_M0X0\\(" LIMIT_COUNT 1)
+                    if(_m1)
+                        set(_NEED_EU_MARGIN_STUBS FALSE)
+                        break()
+                    endif()
+                endif()
+            endforeach()
+
+            string(TOUPPER "${DKC1_VITA_ROM_VARIANT}" _ROM_VAR)
+            if(_ROM_VAR STREQUAL "AUTO")
+                if(_NEED_EU_MARGIN_STUBS)
+                    set(_ROM_VAR "EU")
+                else()
+                    set(_ROM_VAR "USA")
+                endif()
+            endif()
+
+            set(_ENGINE_GEN ${DKC1_GEN_SOURCES})
+            if(_NEED_EU_MARGIN_STUBS)
+                list(APPEND _ENGINE_GEN src/vita_eu_compat_stubs.c)
+            endif()
+
+            if(_ROM_VAR STREQUAL "EU")
+                message(STATUS "DKC1PsVita: Building full playable Europe v1.0 VPK -> DKC1PsVita_EU.vpk")
+                set(_ENGINE_TARGET "DKC1PsVita_EU")
+                set(_ENGINE_SELF   "eboot_eu.bin")
+                set(_ENGINE_VPK    "DKC1PsVita_EU.vpk")
+                set(_ENGINE_TID    "DKC1EU001")
+                set(_ENGINE_NAME   "DKC1 PsVita EU")
+                set(_HAS_GEN       1)
+                set(_DEFAULT_EU    1)
+                set(_BUILD_CFG     "vita-full-eu")
+            else()
+                message(STATUS "DKC1PsVita: Building full playable USA v1.0 VPK -> DKC1PsVita.vpk")
+                set(_ENGINE_TARGET "DKC1PsVita")
+                set(_ENGINE_SELF   "eboot.bin")
+                set(_ENGINE_VPK    "DKC1PsVita.vpk")
+                set(_ENGINE_TID    "DKC1VITA1")
+                set(_ENGINE_NAME   "DKC1 PsVita")
+                set(_HAS_GEN       1)
+                set(_DEFAULT_EU    0)
+                set(_BUILD_CFG     "vita-full-usa")
+            endif()
         elseif(DKC1_BUILD_ENGINE_LINK_CHECK)
             message(STATUS "DKC1PsVita: No private generated sources -> building ROM-less DKC1PsVita_EngineStub.vpk (full upstream engine link check)")
             set(_ENGINE_TARGET "DKC1PsVita_EngineStub")
@@ -195,6 +252,7 @@ if(VITA)
             set(_ENGINE_NAME   "DKC1 Vita Engine")
             set(_ENGINE_GEN    src/vita_generated_stub.c)
             set(_HAS_GEN       0)
+            set(_DEFAULT_EU    0)
             set(_BUILD_CFG     "vita-engine-stub")
         endif()
 
@@ -213,9 +271,9 @@ if(VITA)
                 "${DKC1_RECOMP_ROOT}/runner"
                 "${DKC1_RECOMP_ROOT}/recomp"
                 ${SNESRECOMP_RUNNER_INCLUDE_DIRS})
-            # Keep upstream engine warning noise clean while preserving strict flags on our Vita sources
+            # Keep upstream & generated warning noise clean while preserving strict flags on our Vita sources
             set_source_files_properties(${DKC1_ENGINE_SOURCES} ${DKC1_RUNNER_SOURCES} ${_ENGINE_GEN}
-                PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-Wno-unused-parameter;-Wno-sign-compare;-Wno-unused-variable")
+                PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-Wno-unused-parameter;-Wno-sign-compare;-Wno-unused-variable;-Wno-unused-but-set-variable")
             target_compile_options(${_ENGINE_TARGET} PRIVATE
                 -O3
                 -mtune=cortex-a9
@@ -232,6 +290,7 @@ if(VITA)
                 SNESRECOMP_ENABLE_MODS=0
                 DKC1_VITA_HAS_ENGINE=1
                 DKC1_VITA_HAS_GENERATED=${_HAS_GEN}
+                DKC1_VITA_DEFAULT_EU=${_DEFAULT_EU}
                 DKC1_BUILD_COMMIT="${DKC1_BUILD_COMMIT}"
                 DKC1_BUILD_CONFIG="${_BUILD_CFG}"
                 $<$<BOOL:${VITA_USE_SHARK}>:VITA_USE_SHARK=1>

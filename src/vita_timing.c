@@ -95,3 +95,28 @@ uint32_t vita_clock_cap_sleep_us(uint64_t frame_start_us, uint64_t now_us) {
     }
     return (uint32_t)(VITA_FRAME_BUDGET_US - elapsed);
 }
+
+void vita_pal_cadence_init(VitaPalCadence *cad, bool enable_50hz_pacing) {
+    if (!cad) return;
+    cad->enabled_50hz = enable_50hz_pacing;
+    cad->accum        = 0u;
+    cad->vblanks      = 0u;
+    cad->logic_steps  = 0u;
+}
+
+bool vita_pal_cadence_should_step(VitaPalCadence *cad) {
+    if (!cad) return true;
+    cad->vblanks++;
+    if (!cad->enabled_50hz) {
+        cad->logic_steps++;
+        return true;
+    }
+    /* Bresenham 5:6 accumulator: 5 PAL game steps per 6 locked 60 Hz vblanks = 50.00 Hz */
+    cad->accum += 5u;
+    if (cad->accum >= 6u) {
+        cad->accum -= 6u;
+        cad->logic_steps++;
+        return true;
+    }
+    return false;
+}

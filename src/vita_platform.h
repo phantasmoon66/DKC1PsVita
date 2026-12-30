@@ -42,6 +42,7 @@
 /* Vita filesystem paths */
 #define VITA_DATA_ROOT              "ux0:data/DKC1PsVita"
 #define VITA_ROM_PATH               "ux0:data/DKC1PsVita/dkc1.sfc"
+#define VITA_ROM_EU_FALLBACK_PATH   "ux0:data/DKC1PsVita/dkc1_eu.sfc"
 #define VITA_SAVE_DIR               "ux0:data/DKC1PsVita/saves"
 #define VITA_SAVE_PATH              "ux0:data/DKC1PsVita/saves/save.srm"
 #define VITA_SHADER_CACHE_DIR       "ux0:data/DKC1PsVita/shaders"

@@ -24,13 +24,14 @@ enum {
 
 typedef struct VitaInputState {
     uint16_t snes_mask;
-    bool     toggle_aspect_pressed;   /* Select + Triangle: toggle 16:9 (342x224) / 4:3 (256x224) */
-    bool     cycle_scaling_pressed;   /* Select + Square: cycle Sharp Bilinear / Linear / Nearest */
-    bool     capture_png_pressed;     /* Select + L: save static PNG capture */
-    bool     capture_raw_pressed;     /* Select + R: save static RAW capture */
-    bool     toggle_gif_pressed;      /* Select + Down: start/stop animated GIF + burst capture */
-    bool     run_bench_pressed;       /* Select + Up: run live NEON vs scalar benchmark */
-    bool     quit_requested;          /* Start + Select + L + R: clean exit */
+    bool     toggle_aspect_pressed;     /* Select + Triangle: toggle 16:9 (342x224) / 4:3 (256x224) */
+    bool     cycle_scaling_pressed;     /* Select + Square: cycle Sharp Bilinear / Linear / Nearest */
+    bool     capture_png_pressed;       /* Select + L: save static PNG capture */
+    bool     capture_raw_pressed;       /* Select + R: save static RAW capture */
+    bool     toggle_gif_pressed;        /* Select + Down: start/stop animated GIF + burst capture */
+    bool     run_bench_pressed;         /* Select + Up: run live NEON vs scalar benchmark */
+    bool     toggle_pal_pacing_pressed; /* Select + Right: toggle 50Hz (5:6 PAL) / 60Hz (1:1) */
+    bool     quit_requested;            /* Start + Select + L + R: clean exit */
 } VitaInputState;
 
 void vita_input_init(void);

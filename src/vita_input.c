@@ -57,12 +57,13 @@ void vita_input_poll(VitaInputState *out) {
     out->snes_mask = m;
 
     if (cur & SCE_CTRL_SELECT) {
-        if (pressed & SCE_CTRL_TRIANGLE) out->toggle_aspect_pressed = true;
-        if (pressed & SCE_CTRL_SQUARE)   out->cycle_scaling_pressed = true;
-        if (pressed & SCE_CTRL_LTRIGGER) out->capture_png_pressed   = true;
-        if (pressed & SCE_CTRL_RTRIGGER) out->capture_raw_pressed   = true;
-        if (pressed & SCE_CTRL_DOWN)     out->toggle_gif_pressed    = true;
-        if (pressed & SCE_CTRL_UP)       out->run_bench_pressed     = true;
+        if (pressed & SCE_CTRL_TRIANGLE) out->toggle_aspect_pressed     = true;
+        if (pressed & SCE_CTRL_SQUARE)   out->cycle_scaling_pressed     = true;
+        if (pressed & SCE_CTRL_LTRIGGER) out->capture_png_pressed       = true;
+        if (pressed & SCE_CTRL_RTRIGGER) out->capture_raw_pressed       = true;
+        if (pressed & SCE_CTRL_DOWN)     out->toggle_gif_pressed        = true;
+        if (pressed & SCE_CTRL_UP)       out->run_bench_pressed         = true;
+        if (pressed & SCE_CTRL_RIGHT)    out->toggle_pal_pacing_pressed = true;
     }
 
     if ((cur & SCE_CTRL_START) && (cur & SCE_CTRL_SELECT) &&

@@ -284,13 +284,58 @@ static void test_sha256_and_rom_verification(void) {
     uint8_t *dummy_rom = (uint8_t *)calloc(1, sz_with_hdr);
     EXPECT_TRUE(dummy_rom != NULL, "alloc dummy 4 MiB + 512B buffer");
     if (dummy_rom) {
+        /* Populate synthetic EU HiROM header region (0x02) & NMI vector ($00:A962) */
+        dummy_rom[DKC1_ROM_COPIER_HEADER_SIZE + DKC1_ROM_HIROM_REGION_OFFSET] = 0x02u;
+        dummy_rom[DKC1_ROM_COPIER_HEADER_SIZE + DKC1_ROM_NATIVE_NMI_VEC_OFFSET + 0] = 0x62u;
+        dummy_rom[DKC1_ROM_COPIER_HEADER_SIZE + DKC1_ROM_NATIVE_NMI_VEC_OFFSET + 1] = 0xA9u;
+
         size_t offset = 0;
         VitaRomStatus st = vita_rom_verify_buffer(dummy_rom, sz_with_hdr, &offset, &res);
-        EXPECT_TRUE(st == VITA_ROM_BAD_HASH, "zeroed 4 MiB ROM rejected with VITA_ROM_BAD_HASH");
+        EXPECT_TRUE(st == VITA_ROM_BAD_HASH, "synthetic 4 MiB ROM rejected with VITA_ROM_BAD_HASH");
         EXPECT_TRUE(offset == 512u && res.stripped_copier_header && res.payload_size == DKC1_ROM_EXPECTED_SIZE,
                     "512-byte copier header detected and stripped");
+        EXPECT_TRUE(res.header_region_code == 0x02u && res.is_pal,
+                    "PAL HiROM region byte 0x02 detected");
+        EXPECT_TRUE(res.nmi_vector_pc == 0x00A962u,
+                    "EU dynamic native NMI vector $00:A962 parsed");
+
+        /* Check USA NTSC header region (0x01) & NMI vector ($00:A968) */
+        dummy_rom[DKC1_ROM_COPIER_HEADER_SIZE + DKC1_ROM_HIROM_REGION_OFFSET] = 0x01u;
+        dummy_rom[DKC1_ROM_COPIER_HEADER_SIZE + DKC1_ROM_NATIVE_NMI_VEC_OFFSET + 0] = 0x68u;
+        dummy_rom[DKC1_ROM_COPIER_HEADER_SIZE + DKC1_ROM_NATIVE_NMI_VEC_OFFSET + 1] = 0xA9u;
+        (void)vita_rom_verify_buffer(dummy_rom, sz_with_hdr, &offset, &res);
+        EXPECT_TRUE(res.header_region_code == 0x01u && !res.is_pal,
+                    "USA HiROM region byte 0x01 detected as NTSC");
+        EXPECT_TRUE(res.nmi_vector_pc == 0x00A968u,
+                    "USA dynamic native NMI vector $00:A968 parsed");
+
         free(dummy_rom);
     }
+
+    /* PAL STAT78 ($213F) rule */
+    EXPECT_TRUE(vita_rom_stat78_for_region_code(0x00u) == 0x03u, "Japan NTSC STAT78 = 0x03");
+    EXPECT_TRUE(vita_rom_stat78_for_region_code(0x01u) == 0x03u, "USA NTSC STAT78 = 0x03");
+    EXPECT_TRUE(vita_rom_stat78_for_region_code(0x02u) == 0x13u, "Europe PAL STAT78 = 0x13");
+    EXPECT_TRUE(vita_rom_stat78_for_region_code(0x0Cu) == 0x13u, "PAL upper code 0x0C STAT78 = 0x13");
+    EXPECT_TRUE(vita_rom_stat78_for_region_code(0x0Du) == 0x03u, "Non-PAL 0x0D STAT78 = 0x03");
+
+    /* 5:6 PAL cadence accumulator on locked 60 Hz display = exact 50.00 Hz */
+    VitaPalCadence pal;
+    vita_pal_cadence_init(&pal, true);
+    int stepped_60 = 0;
+    for (int i = 0; i < 60; ++i) {
+        if (vita_pal_cadence_should_step(&pal)) stepped_60++;
+    }
+    EXPECT_TRUE(stepped_60 == 50 && pal.vblanks == 60u && pal.logic_steps == 50u,
+                "5:6 PAL cadence steps exactly 50 frames per 60 locked vblanks");
+
+    VitaPalCadence ntsc;
+    vita_pal_cadence_init(&ntsc, false);
+    int stepped_ntsc = 0;
+    for (int i = 0; i < 60; ++i) {
+        if (vita_pal_cadence_should_step(&ntsc)) stepped_ntsc++;
+    }
+    EXPECT_TRUE(stepped_ntsc == 60, "1:1 NTSC cadence steps 60 frames per 60 vblanks");
 }
 
 static void test_viewport_and_media_policy(void) {

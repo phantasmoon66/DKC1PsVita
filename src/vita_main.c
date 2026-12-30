@@ -1,20 +1,14 @@
 /* DKC1PsVita — Native PlayStation Vita Port of Donkey Kong Country 1
  *
+ * Supports dual verified retail regions (user-supplied external ROM on ux0:):
+ *  - USA v1.0 (NTSC 60 Hz, NMI $00:A968, 16:9 342x224 widescreen default)
+ *  - Europe (En,Fr,De) v1.0 (PAL 50 Hz, NMI $00:A962, 4:3 256x224 default,
+ *    5:6 PAL cadence on locked 60 Hz display for exact 50.00 Hz speed)
+ *
  * Build modes:
- *  - DKC1_VITA_HAS_ENGINE=0:
- *      Standalone ROM-less bring-up / smoke-test & benchmark VPK exercising
- *      the complete PS Vita engine (sceGxm single-scene TBDR, Sharp Bilinear +
- *      Linear + Nearest, 16:9 342x224 & 4:3 256x224, DMR, CapUnlocker 4-core
- *      scheduler, stock 333/166 MHz clock telemetry, NEON vs scalar benchmark,
- *      48 kHz SceAudioOut <1 ms/frame budget, hardware H.264/AAC policy probe,
- *      SceCtrl/SceTouch, PNG/RAW/GIF89a/frame-burst captures, SHA-256 ROM
- *      verification of ux0:data/DKC1PsVita/dkc1.sfc, and bottleneck logging).
- *  - DKC1_VITA_HAS_ENGINE=1, DKC1_VITA_HAS_GENERATED=0:
- *      Full upstream DKC1Recomp + snesrecomp engine link-verified with strong
- *      sentinel symbols (vita_generated_stub.c); runs bring-up workload cleanly.
- *  - DKC1_VITA_HAS_ENGINE=1, DKC1_VITA_HAS_GENERATED=1:
- *      Full playable DKC1 PS Vita build executing user-generated snesrecomp C
- *      against the user's legally owned ux0:data/DKC1PsVita/dkc1.sfc ROM. */
+ *  - DKC1_VITA_HAS_ENGINE=0: Standalone ROM-less bring-up / smoke & benchmark VPK
+ *  - DKC1_VITA_HAS_ENGINE=1, DKC1_VITA_HAS_GENERATED=0: EngineStub link-check VPK
+ *  - DKC1_VITA_HAS_ENGINE=1, DKC1_VITA_HAS_GENERATED=1: Full playable VPK (USA or EU) */
 
 #include "vita_audio.h"
 #include "vita_bench.h"
@@ -133,26 +127,62 @@ int main(int argc, char **argv) {
     VitaBenchReport bench_report;
     (void)vita_bench_run_all(30u, &bench_report);
 
-    /* 3. Verify user-supplied ROM at ux0:data/DKC1PsVita/dkc1.sfc */
+    /* 3. Verify user-supplied ROM at ux0:data/DKC1PsVita/dkc1.sfc (or dkc1_eu.sfc) */
     uint8_t *rom_data = NULL;
     size_t   rom_size = 0;
     VitaRomVerifyResult rom_res;
+    const char *loaded_rom_path = VITA_ROM_PATH;
     VitaRomStatus rom_status = vita_rom_load_and_verify(VITA_ROM_PATH, &rom_data, &rom_size, &rom_res);
+    if (rom_status == VITA_ROM_MISSING) {
+        VitaRomVerifyResult eu_res;
+        VitaRomStatus eu_st = vita_rom_load_and_verify(VITA_ROM_EU_FALLBACK_PATH, &rom_data, &rom_size, &eu_res);
+        if (eu_st != VITA_ROM_MISSING) {
+            rom_status = eu_st;
+            rom_res = eu_res;
+            loaded_rom_path = VITA_ROM_EU_FALLBACK_PATH;
+        }
+    }
+
     if (rom_status == VITA_ROM_OK) {
         vita_memory_note_ram_alloc(rom_size);
-        vita_log_info("ROM verified at %s: %s (sha256=%.16s...)",
-                      VITA_ROM_PATH, rom_res.message, rom_res.sha256_hex);
+        vita_log_info("ROM verified at %s: %s (sha256=%.16s... stat78=0x%02X widescreen=%s)",
+                      loaded_rom_path,
+                      rom_res.message,
+                      rom_res.sha256_hex,
+                      (unsigned)vita_rom_stat78_for_region_code(rom_res.header_region_code),
+                      rom_res.supports_widescreen ? "16:9" : "4:3");
     } else {
         vita_log_tagged(VITA_LOG_WARN, VITA_BOTTLENECK_BANDWIDTH, "rom_verification_fallback_smoke",
                         "%s; running ROM-less bring-up workload", rom_res.message);
     }
 
+    /* Default aspect & PAL pacing based on verified ROM (or build target default) */
+    bool default_widescreen = true;
+    bool default_pal_50hz   = false;
+#if defined(DKC1_VITA_DEFAULT_EU) && DKC1_VITA_DEFAULT_EU
+    default_widescreen = false;
+    default_pal_50hz   = true;
+#endif
+    if (rom_status == VITA_ROM_OK) {
+        default_widescreen = rom_res.supports_widescreen;
+        default_pal_50hz   = rom_res.is_pal;
+    }
+
+    VitaAspectMode  aspect_mode  = default_widescreen ? VITA_ASPECT_16_9 : VITA_ASPECT_4_3;
+    VitaScalingMode scaling_mode = VITA_SCALE_SHARP_BILINEAR;
+
+    VitaPalCadence pal_cadence;
+    vita_pal_cadence_init(&pal_cadence, default_pal_50hz);
+    vita_log_info("Display locked to 60 Hz vblank | game cadence=%s | default aspect=%s",
+                  pal_cadence.enabled_50hz ? "50Hz PAL (5:6 cadence)" : "60Hz NTSC (1:1)",
+                  vita_aspect_mode_name(aspect_mode));
+
     bool running_full_game = false;
 #if defined(DKC1_VITA_HAS_ENGINE) && DKC1_VITA_HAS_ENGINE
     vita_host_bridge_init();
     RtlRegisterGame(Dkc1GameInfo());
-    Dkc1VideoSetWidescreen(true);
-    Dkc1VideoSetAspect(kDkc1VideoAspect16x9);
+    Dkc1VideoSetWidescreen(default_widescreen);
+    Dkc1VideoSetAspect(default_widescreen ? kDkc1VideoAspect16x9 : kDkc1VideoAspectNative);
 #if defined(DKC1_VITA_HAS_GENERATED) && DKC1_VITA_HAS_GENERATED
     Dkc1SramStore sram_store;
     memset(&sram_store, 0, sizeof(sram_store));
@@ -167,7 +197,9 @@ int main(int argc, char **argv) {
             if (ppu_pixels) {
                 vita_memory_note_ram_alloc((size_t)DKC1_SNES_MAX_WIDTH * DKC1_SNES_HEIGHT * 4u);
                 running_full_game = true;
-                vita_log_info("Full DKC1Recomp runtime initialized (16:9 342x224 widescreen)");
+                vita_log_info("Full DKC1Recomp runtime initialized (%s, aspect=%s)",
+                              vita_rom_region_name(rom_res.region),
+                              vita_aspect_mode_name(aspect_mode));
             }
         } else {
             vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_CPU, "snes_init_failed",
@@ -185,16 +217,14 @@ int main(int argc, char **argv) {
     VitaFrameClock frame_clock;
     vita_clock_init(&frame_clock, vita_time_us());
 
-    VitaAspectMode  aspect_mode  = VITA_ASPECT_16_9;
-    VitaScalingMode scaling_mode = VITA_SCALE_SHARP_BILINEAR;
-
     VitaGifRecorder gif_rec;
     memset(&gif_rec, 0, sizeof(gif_rec));
     uint32_t capture_counter = 0;
     uint32_t burst_id = 0;
     uint32_t burst_frame_idx = 0;
 
-    int16_t snes_pcm_32040[540 * 2];
+    /* Holds up to 641 stereo samples (50 Hz PAL frame @ 32040 Hz) or 534 (60 Hz NTSC) */
+    int16_t snes_pcm_32040[700 * 2];
     uint64_t last_perf_log_us = vita_time_us();
 
     bool running = true;
@@ -223,6 +253,11 @@ int main(int argc, char **argv) {
             scaling_mode = (VitaScalingMode)((scaling_mode + 1) % VITA_SCALE_MODE_COUNT);
             vita_log_info("Switched scaling filter -> %s", vita_scaling_mode_name(scaling_mode));
         }
+        if (input.toggle_pal_pacing_pressed) {
+            vita_pal_cadence_init(&pal_cadence, !pal_cadence.enabled_50hz);
+            vita_log_info("Switched game pacing -> %s (display locked 60 Hz)",
+                          pal_cadence.enabled_50hz ? "50Hz PAL (5:6 cadence)" : "60Hz (1:1)");
+        }
         if (input.run_bench_pressed) {
             (void)vita_bench_run_all(30u, &bench_report);
         }
@@ -239,20 +274,26 @@ int main(int argc, char **argv) {
         uint64_t sim_t0 = vita_time_us();
         if (running_full_game) {
 #if defined(DKC1_VITA_HAS_ENGINE) && DKC1_VITA_HAS_ENGINE && defined(DKC1_VITA_HAS_GENERATED) && DKC1_VITA_HAS_GENERATED
-            for (uint32_t s = 0; s < steps; ++s) {
-                (void)RtlRunFrame((uint32_t)input.snes_mask);
-                if (g_fail || !Dkc1LastLleResult()) {
-                    vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_CPU, "recomp_frame_fault",
-                                    "g_fail=%d lle=%d", (int)g_fail, Dkc1LastLleResult());
-                    running = false;
-                    break;
+            bool do_step = vita_pal_cadence_should_step(&pal_cadence);
+            if (do_step) {
+                uint32_t run_steps = pal_cadence.enabled_50hz ? 1u : steps;
+                for (uint32_t s = 0; s < run_steps; ++s) {
+                    (void)RtlRunFrame((uint32_t)input.snes_mask);
+                    if (g_fail || !Dkc1LastLleResult()) {
+                        vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_CPU, "recomp_frame_fault",
+                                        "g_fail=%d lle=%d", (int)g_fail, Dkc1LastLleResult());
+                        running = false;
+                        break;
+                    }
                 }
             }
             if (running && ppu_pixels && tex_pixels) {
                 const uint32_t ppu_w = (uint32_t)Dkc1VideoWidth();
                 const uint32_t ppu_stride = ppu_w * 4u;
-                Dkc1BeginDrawing(ppu_pixels, ppu_stride);
-                Dkc1DrawPpuFrame();
+                if (do_step || frame_clock.total_frames <= 1u) {
+                    Dkc1BeginDrawing(ppu_pixels, ppu_stride);
+                    Dkc1DrawPpuFrame();
+                }
 
                 ParallelBlitCtx bctx = {
                     .src_bgrx   = ppu_pixels,
@@ -263,14 +304,19 @@ int main(int argc, char **argv) {
                 };
                 vita_cpu_run_parallel_rows(active_h, ppu_row_pack_worker, &bctx);
 
-                uint64_t aud_t0 = vita_time_us();
-                RtlRenderAudio(snes_pcm_32040, 534, 2);
-                uint64_t aud_t1 = vita_time_us();
-                vita_audio_submit_snes_frame(snes_pcm_32040, 534u, DKC1_SNES_AUDIO_RATE,
-                                             (aud_t1 >= aud_t0) ? (aud_t1 - aud_t0) : 0u);
+                if (do_step) {
+                    /* 50 Hz PAL: 641 frames/step * 5/6 = 32050 Hz -> exact 48000 Hz output.
+                     * 60 Hz NTSC: 534 frames/step * 60 = 32040 Hz -> exact 48000 Hz output. */
+                    const size_t snes_audio_frames = pal_cadence.enabled_50hz ? 641u : 534u;
+                    uint64_t aud_t0 = vita_time_us();
+                    RtlRenderAudio(snes_pcm_32040, (int)snes_audio_frames, 2);
+                    uint64_t aud_t1 = vita_time_us();
+                    vita_audio_submit_snes_frame(snes_pcm_32040, snes_audio_frames, DKC1_SNES_AUDIO_RATE,
+                                                 (aud_t1 >= aud_t0) ? (aud_t1 - aud_t0) : 0u);
 
-                char sram_err[192];
-                (void)Dkc1SramFlush(&sram_store, g_sram, (size_t)g_sram_size, false, sram_err, sizeof(sram_err));
+                    char sram_err[192];
+                    (void)Dkc1SramFlush(&sram_store, g_sram, (size_t)g_sram_size, false, sram_err, sizeof(sram_err));
+                }
             }
 #endif
         } else {
@@ -348,7 +394,7 @@ int main(int argc, char **argv) {
         /* Present via native single-scene TBDR sceGxm (locked to 59.94 Hz vblank) */
         vita_gxm_present_frame(aspect_mode, scaling_mode);
 
-        /* Periodic 1-second bottleneck-tagged telemetry */
+        /* Periodic telemetry */
         uint64_t now_us = vita_time_us();
         vita_cpu_sample_and_maybe_report(now_us);
         if (now_us >= last_perf_log_us + 2000000ULL) {
@@ -358,14 +404,15 @@ int main(int argc, char **argv) {
             vita_audio_get_stats(&ast);
             vita_gxm_get_stats(&gst);
             vita_log_tagged(VITA_LOG_PERF, VITA_BOTTLENECK_CPU, "frame_pacing_summary",
-                            "fps=%.2f frame_ms=%.2f gxm_submit_us=%.1f audio_avg_us=%.1f audio_peak_us=%.1f (budget<1000us) aspect=%s filter=%s",
+                            "fps=%.2f frame_ms=%.2f gxm_submit_us=%.1f audio_avg_us=%.1f audio_peak_us=%.1f (budget<1000us) aspect=%s filter=%s cadence=%s",
                             frame_clock.ewma_fps,
                             frame_clock.ewma_frame_ms,
                             gst.last_present_us,
                             ast.avg_frame_cost_us,
                             ast.peak_frame_cost_us,
                             vita_aspect_mode_name(aspect_mode),
-                            vita_scaling_mode_name(scaling_mode));
+                            vita_scaling_mode_name(scaling_mode),
+                            pal_cadence.enabled_50hz ? "50Hz_PAL_5:6" : "60Hz_1:1");
         }
 
 #ifndef __vita__
