@@ -131,9 +131,9 @@ void vita_audio_submit_snes_frame(const int16_t *pcm_stereo, size_t src_frames,
                                   uint32_t src_rate_hz, uint64_t producer_dsp_us) {
     if (!pcm_stereo || src_frames == 0) return;
 
-    int16_t resampled[1024 * 2];
-    int16_t zeros[1024 * 2];
-    int16_t mixed[1024 * 2];
+    static int16_t resampled[1024 * 2];
+    static int16_t zeros[1024 * 2];
+    static int16_t mixed[1024 * 2];
 
     uint64_t t0 = vita_time_us();
     size_t dst_frames = src_frames;

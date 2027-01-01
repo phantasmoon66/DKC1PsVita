@@ -127,6 +127,7 @@ typedef struct VitaGxmState {
     const SceGxmProgramParameter *u_fb_position;
     const SceGxmProgramParameter *u_fb_texcoord;
 
+    bool                  shark_initialized;
     bool                  using_fallback_shader;
     bool                  warned_sharp_fallback;
     VitaGxmStats          stats;
@@ -220,27 +221,53 @@ static bool try_init_shark(void) {
         "ur0:data/external/libshacccg.suprx",
         NULL
     };
+    /* Prefer shark_init_simple() first: our pure Sony Cg shaders do not require
+     * SceShaccCgExt taihen hooks, avoiding version-sensitive offset patches. */
     for (size_t i = 0; i < 3; ++i) {
-        if (shark_init(kPaths[i]) >= 0) {
+        int rc = shark_init_simple(kPaths[i]);
+        if (rc >= 0) {
+            g_gxm.shark_initialized = true;
+            vita_log_info("vitaShaRK initialized via shark_init_simple(%s)",
+                          kPaths[i] ? kPaths[i] : "NULL");
             return true;
         }
     }
-    /* Vita3K-compatible fallback */
-    return shark_init_simple(NULL) >= 0;
+    for (size_t i = 0; i < 3; ++i) {
+        int rc = shark_init(kPaths[i]);
+        if (rc >= 0) {
+            g_gxm.shark_initialized = true;
+            vita_log_info("vitaShaRK initialized via shark_init(%s)",
+                          kPaths[i] ? kPaths[i] : "NULL");
+            return true;
+        }
+    }
+    vita_log_tagged(VITA_LOG_WARN, VITA_BOTTLENECK_GPU, "vitashark_init_unavailable",
+                    "libshacccg.suprx could not be initialized via simple or extended init");
+    return false;
 }
 
 static SceGxmProgram *compile_with_shark_and_cache(const char *cg_src,
                                                    shark_type stype,
                                                    const char *cache_path) {
-    uint32_t size = 0;
-    /* fastprecision=SHARK_DISABLE so highp Sharp Bilinear UV math stays FP32! */
+    if (!cg_src || !*cg_src) return NULL;
+    /* vitashark.c treats *size as IN/OUT: caller MUST initialize *size to strlen(cg_src). */
+    uint32_t size = (uint32_t)strlen(cg_src);
+    const char *kind = (stype == SHARK_VERTEX_SHADER) ? "vertex" : "fragment";
+    vita_log_info("vitaShaRK compiling %s shader (input_size=%u bytes)...", kind, (unsigned)size);
+
+    /* Safe default flags (matches vkvita): avoids aggressive fastmath/fastprecision bugs. */
     SceGxmProgram *tmp = shark_compile_shader_extended(
-        cg_src, &size, stype, SHARK_OPT_FAST,
-        SHARK_ENABLE, SHARK_DISABLE, SHARK_ENABLE);
+        cg_src, &size, stype, SHARK_OPT_DEFAULT,
+        SHARK_DISABLE, SHARK_DISABLE, SHARK_DISABLE);
     if (!tmp || size == 0) {
+        vita_log_tagged(VITA_LOG_WARN, VITA_BOTTLENECK_GPU, "vitashark_compile_failed",
+                        "%s shader compile returned tmp=%p out_size=%u",
+                        kind, (const void *)tmp, (unsigned)size);
         shark_clear_output();
         return NULL;
     }
+
+    vita_log_info("vitaShaRK compiled %s shader cleanly (gxp_size=%u bytes)", kind, (unsigned)size);
     void *copy = memalign(16, size);
     if (copy) {
         memcpy(copy, tmp, size);
@@ -249,6 +276,8 @@ static SceGxmProgram *compile_with_shark_and_cache(const char *cg_src,
     shark_clear_output();
     if (!copy) return NULL;
     if (sceGxmProgramCheck((const SceGxmProgram *)copy) != 0) {
+        vita_log_tagged(VITA_LOG_WARN, VITA_BOTTLENECK_GPU, "vitashark_gxp_check_failed",
+                        "%s compiled GXP failed sceGxmProgramCheck", kind);
         free(copy);
         return NULL;
     }
@@ -266,6 +295,8 @@ static bool load_or_compile_shaders(void) {
     snprintf(cache_v, sizeof(cache_v), "%s/%08x_v.gxp", VITA_SHADER_CACHE_DIR, v_hash);
     snprintf(cache_f, sizeof(cache_f), "%s/%08x_f.gxp", VITA_SHADER_CACHE_DIR, f_hash);
 
+    vita_log_info("GXM shaders: checking cache (%08x_v.gxp, %08x_f.gxp)...", v_hash, f_hash);
+
     /* Tier 1a: Check pre-packaged app0:shaders/ or cached ux0:data/DKC1PsVita/shaders/ */
     g_gxm.vert_gxp_owned = load_gxp_file(app_v);
     if (!g_gxm.vert_gxp_owned) g_gxm.vert_gxp_owned = load_gxp_file(cache_v);
@@ -281,7 +312,9 @@ static bool load_or_compile_shaders(void) {
         return true;
     }
 
-    /* Tier 1b: Runtime Cg -> GXP compile via vitaShaRK + save to persistent disk cache */
+    /* Tier 1b: Runtime Cg -> GXP compile via vitaShaRK + save to persistent disk cache.
+     * Note: shark_end() is intentionally deferred to vita_gxm_shutdown() (matching vitaGL)
+     * so we never unload libshacccg mid-boot immediately after compilation. */
 #ifdef VITA_USE_SHARK
     if (try_init_shark()) {
         if (!g_gxm.vert_gxp_owned) {
@@ -290,7 +323,6 @@ static bool load_or_compile_shaders(void) {
         if (!g_gxm.frag_gxp_owned) {
             g_gxm.frag_gxp_owned = compile_with_shark_and_cache(kPresentFragCg, SHARK_FRAGMENT_SHADER, cache_f);
         }
-        shark_end();
     }
     if (g_gxm.vert_gxp_owned && g_gxm.frag_gxp_owned) {
         g_gxm.stats.shader_backend = VITA_SHADER_VITASHARK;
@@ -324,6 +356,8 @@ bool vita_gxm_init(void) {
     g_gxm.stats.scaling_mode = VITA_SCALE_SHARP_BILINEAR;
     g_gxm.stats.aspect_mode  = VITA_ASPECT_16_9;
 
+    vita_log_info("GXM init: starting native sceGxm TBDR setup...");
+
     SceGxmInitializeParams init_params;
     memset(&init_params, 0, sizeof(init_params));
     init_params.flags                        = 0;
@@ -340,10 +374,11 @@ bool vita_gxm_init(void) {
     }
 
     g_gxm.ctx_host_mem = malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+    /* Allocate non-CDRAM GPU rings uncached (USER_RW_UNCACHE) to prevent stale D-cache lines. */
     if (!g_gxm.ctx_host_mem ||
-        !vita_gpu_lpddr_alloc(SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE, false, false, "gxm_vdm", &g_gxm.vdm_ring) ||
-        !vita_gpu_lpddr_alloc(SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE, false, false, "gxm_vtx", &g_gxm.vert_ring) ||
-        !vita_gpu_lpddr_alloc(SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE, false, false, "gxm_frg", &g_gxm.frag_ring) ||
+        !vita_gpu_lpddr_alloc(SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE, true, false, "gxm_vdm", &g_gxm.vdm_ring) ||
+        !vita_gpu_lpddr_alloc(SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE, true, false, "gxm_vtx", &g_gxm.vert_ring) ||
+        !vita_gpu_lpddr_alloc(SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE, true, false, "gxm_frg", &g_gxm.frag_ring) ||
         !vita_usse_alloc(SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE, true, "gxm_fusse", &g_gxm.frag_usse_ring)) {
         vita_gxm_shutdown();
         return false;
@@ -436,8 +471,8 @@ bool vita_gxm_init(void) {
         sceGxmTextureSetVAddrMode(&g_gxm.src_tex[i], SCE_GXM_TEXTURE_ADDR_CLAMP);
     }
 
-    /* Shader patcher */
-    if (!vita_gpu_lpddr_alloc(64u * 1024u, false, true,  "gxm_sp_buf",   &g_gxm.patcher_buf) ||
+    /* Shader patcher (uncached LPDDR buffer to avoid stale D-cache lines on GPU) */
+    if (!vita_gpu_lpddr_alloc(64u * 1024u, true,  true,  "gxm_sp_buf",   &g_gxm.patcher_buf) ||
         !vita_usse_alloc(64u * 1024u,      false,        "gxm_sp_vusse", &g_gxm.patcher_vert_usse) ||
         !vita_usse_alloc(64u * 1024u,      true,         "gxm_sp_fusse", &g_gxm.patcher_frag_usse)) {
         vita_gxm_shutdown();
@@ -464,9 +499,9 @@ bool vita_gxm_init(void) {
         return false;
     }
 
-    /* Static quad vertex/index buffers */
-    if (!vita_gpu_lpddr_alloc(4096u, false, false, "gxm_quad_vb", &g_gxm.quad_vb_mem) ||
-        !vita_gpu_lpddr_alloc(4096u, false, false, "gxm_quad_ib", &g_gxm.quad_ib_mem)) {
+    /* Static quad vertex/index buffers (uncached LPDDR so GPU reads exact bytes immediately) */
+    if (!vita_gpu_lpddr_alloc(4096u, true, false, "gxm_quad_vb", &g_gxm.quad_vb_mem) ||
+        !vita_gpu_lpddr_alloc(4096u, true, false, "gxm_quad_ib", &g_gxm.quad_ib_mem)) {
         vita_gxm_shutdown();
         return false;
     }
@@ -479,6 +514,7 @@ bool vita_gxm_init(void) {
     uint16_t *indices = (uint16_t *)g_gxm.quad_ib_mem.base;
     indices[0] = 0; indices[1] = 1; indices[2] = 2; indices[3] = 3;
 
+    vita_log_info("GXM init: loading/compiling presentation shaders...");
     if (!load_or_compile_shaders()) {
         vita_gxm_shutdown();
         return false;
@@ -493,6 +529,8 @@ bool vita_gxm_init(void) {
     }
 #endif
 
+    vita_log_info("GXM init: registering %s shader programs...",
+                  g_gxm.using_fallback_shader ? "fallback-blit" : "primary-cg");
     if (sceGxmShaderPatcherRegisterProgram(g_gxm.shader_patcher, v_prog, &g_gxm.vert_id) < 0 ||
         sceGxmShaderPatcherRegisterProgram(g_gxm.shader_patcher, f_prog, &g_gxm.frag_id) < 0) {
         vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_GPU, "gxm_register_program_failed", "shader register failed");
@@ -563,7 +601,8 @@ bool vita_gxm_init(void) {
 
     g_gxm.stats.initialized = true;
     vita_log_tagged(VITA_LOG_PERF, VITA_BOTTLENECK_GPU, "gxm_tbdr_pipeline_ready",
-                    "native sceGxm 960x544 triple-buffered CDRAM single-scene TBDR ready (no depth, no mid-scene flushes, no vkvita)");
+                    "native sceGxm 960x544 triple-buffered CDRAM single-scene TBDR ready (backend=%d, no depth, no mid-scene flushes, no vkvita)",
+                    (int)g_gxm.stats.shader_backend);
     return true;
 }
 
@@ -582,6 +621,13 @@ void vita_gxm_shutdown(void) {
     }
     free(g_gxm.vert_gxp_owned); g_gxm.vert_gxp_owned = NULL;
     free(g_gxm.frag_gxp_owned); g_gxm.frag_gxp_owned = NULL;
+
+#ifdef VITA_USE_SHARK
+    if (g_gxm.shark_initialized) {
+        shark_end();
+        g_gxm.shark_initialized = false;
+    }
+#endif
 
     vita_gpu_lpddr_free(&g_gxm.quad_ib_mem);
     vita_gpu_lpddr_free(&g_gxm.quad_vb_mem);
@@ -649,14 +695,19 @@ void vita_gxm_present_frame(VitaAspectMode aspect, VitaScalingMode scaling) {
     sceGxmTextureSetMagFilter(tex, filt);
 
     /* Single-scene TBDR pass — zero mid-scene flushes, no depth/stencil surface */
-    sceGxmBeginScene(g_gxm.context,
-                     0,
-                     g_gxm.render_target,
-                     NULL,
-                     NULL,
-                     g_gxm.display_sync[g_gxm.back_buf_idx],
-                     &g_gxm.display_surf[g_gxm.back_buf_idx],
-                     NULL);
+    int rc = sceGxmBeginScene(g_gxm.context,
+                              0,
+                              g_gxm.render_target,
+                              NULL,
+                              NULL,
+                              g_gxm.display_sync[g_gxm.back_buf_idx],
+                              &g_gxm.display_surf[g_gxm.back_buf_idx],
+                              NULL);
+    if (rc < 0) {
+        vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_GPU, "gxm_begin_scene_failed",
+                        "rc=0x%08X", (unsigned)rc);
+        return;
+    }
 
     sceGxmSetVertexProgram(g_gxm.context, g_gxm.vert_prog);
     sceGxmSetFragmentProgram(g_gxm.context, g_gxm.frag_prog);
@@ -664,14 +715,21 @@ void vita_gxm_present_frame(VitaAspectMode aspect, VitaScalingMode scaling) {
 
     if (!g_gxm.using_fallback_shader) {
         void *v_ubuf = NULL;
-        sceGxmReserveVertexDefaultUniformBuffer(g_gxm.context, &v_ubuf);
+        int vrc = sceGxmReserveVertexDefaultUniformBuffer(g_gxm.context, &v_ubuf);
+        void *f_ubuf = NULL;
+        int frc = sceGxmReserveFragmentDefaultUniformBuffer(g_gxm.context, &f_ubuf);
+        if (vrc < 0 || !v_ubuf || frc < 0 || !f_ubuf) {
+            vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_GPU, "gxm_uniform_reserve_failed",
+                            "vrc=0x%08X v_ubuf=%p frc=0x%08X f_ubuf=%p",
+                            (unsigned)vrc, v_ubuf, (unsigned)frc, f_ubuf);
+            sceGxmEndScene(g_gxm.context, NULL, NULL);
+            return;
+        }
         float v_rect[4]  = { vp.ndc_x0, vp.ndc_y0, vp.ndc_x1, vp.ndc_y1 };
         float uv_rect[4] = { vp.uv_u0,  vp.uv_v0,  vp.uv_u1,  vp.uv_v1 };
         if (g_gxm.u_viewport_rect) sceGxmSetUniformDataF(v_ubuf, g_gxm.u_viewport_rect, 0, 4, v_rect);
         if (g_gxm.u_uv_rect)       sceGxmSetUniformDataF(v_ubuf, g_gxm.u_uv_rect,       0, 4, uv_rect);
 
-        void *f_ubuf = NULL;
-        sceGxmReserveFragmentDefaultUniformBuffer(g_gxm.context, &f_ubuf);
         float tex_params[4]  = { (float)VITA_SRC_TEX_WIDTH, (float)VITA_SRC_TEX_HEIGHT, vp.scale_x, vp.scale_y };
         float mode_params[4] = { (float)scaling, 0.0f, 0.0f, 0.0f };
         if (g_gxm.u_tex_params)  sceGxmSetUniformDataF(f_ubuf, g_gxm.u_tex_params,  0, 4, tex_params);
@@ -690,7 +748,13 @@ void vita_gxm_present_frame(VitaAspectMode aspect, VitaScalingMode scaling) {
                             "Sharp Bilinear requested without Cg/GXP cache or libshacccg.suprx; using Linear fallback");
         }
         void *v_ubuf = NULL;
-        sceGxmReserveVertexDefaultUniformBuffer(g_gxm.context, &v_ubuf);
+        int vrc = sceGxmReserveVertexDefaultUniformBuffer(g_gxm.context, &v_ubuf);
+        if (vrc < 0 || !v_ubuf) {
+            vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_GPU, "gxm_fallback_uniform_reserve_failed",
+                            "vrc=0x%08X v_ubuf=%p", (unsigned)vrc, v_ubuf);
+            sceGxmEndScene(g_gxm.context, NULL, NULL);
+            return;
+        }
         /* precompiled_blit_v.h expects position=(x0, x1, y0, y1), texcoord=(u0, u1, v0, v1) */
         float pos[4] = { vp.ndc_x0, vp.ndc_x1, vp.ndc_y0, vp.ndc_y1 };
         float uv[4]  = { vp.uv_u0,  vp.uv_u1,  vp.uv_v0,  vp.uv_v1 };

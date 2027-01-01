@@ -32,6 +32,10 @@
 
 #ifdef __vita__
 #include <psp2/kernel/processmgr.h>
+#include <psp2/types.h>
+
+/* 1 MiB main thread stack: safe headroom for libshacccg, SnesInit, and PPU/DSP. */
+const SceSize sceUserMainThreadStackSize = 1024u * 1024u;
 #endif
 
 #if defined(DKC1_VITA_HAS_ENGINE) && DKC1_VITA_HAS_ENGINE
@@ -124,10 +128,12 @@ int main(int argc, char **argv) {
     (void)vita_audio_init();
 
     /* 2. Run automated ARM NEON vs scalar verification & timing benchmark at boot */
+    vita_log_info("Boot step: running ARM NEON vs scalar benchmark...");
     VitaBenchReport bench_report;
     (void)vita_bench_run_all(30u, &bench_report);
 
     /* 3. Verify user-supplied ROM at ux0:data/DKC1PsVita/dkc1.sfc (or dkc1_eu.sfc) */
+    vita_log_info("Boot step: checking ROM at %s / %s...", VITA_ROM_PATH, VITA_ROM_EU_FALLBACK_PATH);
     uint8_t *rom_data = NULL;
     size_t   rom_size = 0;
     VitaRomVerifyResult rom_res;
@@ -188,6 +194,7 @@ int main(int argc, char **argv) {
     memset(&sram_store, 0, sizeof(sram_store));
     uint8_t *ppu_pixels = NULL;
     if (rom_status == VITA_ROM_OK && rom_data != NULL) {
+        vita_log_info("Boot step: initializing SnesInit & Dkc1SramLoad...");
         Dkc1VideoSetRom(rom_data, rom_size);
         if (SnesInit(rom_data, (int)rom_size) != NULL) {
             RtlSetAudioOutputRate((int)DKC1_SNES_AUDIO_RATE);
@@ -393,6 +400,10 @@ int main(int argc, char **argv) {
 
         /* Present via native single-scene TBDR sceGxm (locked to 59.94 Hz vblank) */
         vita_gxm_present_frame(aspect_mode, scaling_mode);
+        if (frame_clock.total_frames == 1u) {
+            vita_log_info("Boot complete: first frame presented (%ux%u, full_game=%s)",
+                          active_w, active_h, running_full_game ? "yes" : "smoke");
+        }
 
         /* Periodic telemetry */
         uint64_t now_us = vita_time_us();

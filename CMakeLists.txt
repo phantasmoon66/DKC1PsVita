@@ -140,6 +140,8 @@ if(VITA)
         $<$<BOOL:${VITA_USE_SHARK}>:VITA_USE_SHARK=1>
         $<$<BOOL:${VITA_EMBED_FALLBACK_SHADERS}>:VITA_EMBED_FALLBACK_SHADERS=1>)
     target_link_libraries(DKC1PsVita_Smoke PRIVATE ${VITA_COMMON_LINK_LIBS})
+    # Guarantee 64 KiB headroom between LOAD segment 0 and segment 1 for vita-elf-create SCE metadata
+    target_link_options(DKC1PsVita_Smoke PRIVATE -Wl,--defsym=__sce_headroom=0x10000)
 
     dkc1_package_vpk(DKC1PsVita_Smoke eboot_smoke.bin DKC1PsVita_Smoke.vpk "DKC1SMK01" "DKC1 Vita Smoke")
 
@@ -298,6 +300,7 @@ if(VITA)
             target_link_libraries(${_ENGINE_TARGET} PRIVATE
                 ${SNESRECOMP_RUNNER_LIBRARIES}
                 ${VITA_COMMON_LINK_LIBS})
+            target_link_options(${_ENGINE_TARGET} PRIVATE -Wl,--defsym=__sce_headroom=0x10000)
 
             dkc1_package_vpk(${_ENGINE_TARGET} ${_ENGINE_SELF} ${_ENGINE_VPK} "${_ENGINE_TID}" "${_ENGINE_NAME}")
         endif()
