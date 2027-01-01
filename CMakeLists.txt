@@ -79,6 +79,9 @@ if(VITA)
     # Apply -ffast-math ONLY to video/audio SIMD conversion kernels, never globally to emulation math
     set_source_files_properties(src/vita_neon.c src/vita_synth_workload.c
         PROPERTIES COMPILE_OPTIONS "-ffast-math")
+    # Avoid GCC 15 autovectorized strict :64 NEON stack stores in SHA-256 routines
+    set_source_files_properties(src/vita_rom_verify.c
+        PROPERTIES COMPILE_OPTIONS "-fno-tree-vectorize")
 
     set(VITA_COMMON_LINK_LIBS
         SceGxm_stub

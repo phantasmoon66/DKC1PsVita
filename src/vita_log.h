@@ -23,6 +23,7 @@ typedef enum VitaLogLevel {
 
 void vita_log_init(const char *log_file_path);
 void vita_log_shutdown(void);
+void vita_log_sync(void);
 
 const char *vita_bottleneck_tag_str(VitaBottleneckTag tag);
 const char *vita_bottleneck_not_bound_str(VitaBottleneckTag tag);

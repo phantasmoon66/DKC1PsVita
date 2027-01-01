@@ -84,6 +84,25 @@ void vita_log_shutdown(void) {
 #endif
 }
 
+void vita_log_sync(void) {
+#ifdef __vita__
+    if (g_log_mutex_ready) {
+        sceKernelLockLwMutex(&g_log_mutex, 1, NULL);
+    }
+    if (g_log_file) {
+        fflush(g_log_file);
+        (void)sceIoSync("ux0:", 0);
+    }
+    if (g_log_mutex_ready) {
+        sceKernelUnlockLwMutex(&g_log_mutex, 1);
+    }
+#else
+    if (g_log_file) {
+        fflush(g_log_file);
+    }
+#endif
+}
+
 static void emit_line(const char *line) {
 #ifdef __vita__
     if (g_log_mutex_ready) {

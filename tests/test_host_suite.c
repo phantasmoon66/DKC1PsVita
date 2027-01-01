@@ -336,6 +336,22 @@ static void test_sha256_and_rom_verification(void) {
         if (vita_pal_cadence_should_step(&ntsc)) stepped_ntsc++;
     }
     EXPECT_TRUE(stepped_ntsc == 60, "1:1 NTSC cadence steps 60 frames per 60 vblanks");
+
+    /* Verify VitaSDK-safe message formatting (no %z/%hh/%j/%t format specifiers) */
+    EXPECT_TRUE(strstr(res.message, "ROM SHA-256 mismatch:") != NULL,
+                "ROM mismatch message formatted cleanly");
+    EXPECT_TRUE(strcmp(vita_rom_region_name(VITA_ROM_REGION_USA_V10), "USA v1.0 (NTSC 60Hz)") == 0,
+                "USA region name formatted cleanly");
+    EXPECT_TRUE(strcmp(vita_rom_region_name(VITA_ROM_REGION_EUROPE_V10), "Europe (En,Fr,De) v1.0 (PAL 50Hz)") == 0,
+                "Europe region name formatted cleanly");
+
+    /* Verify size-error message uses %lu cleanly */
+    VitaRomVerifyResult sz_res;
+    EXPECT_TRUE(vita_rom_verify_buffer(small, sizeof(small), NULL, &sz_res) == VITA_ROM_BAD_SIZE,
+                "bad-size verify still returns VITA_ROM_BAD_SIZE");
+    EXPECT_TRUE(strstr(sz_res.message, "got 1024 bytes") != NULL,
+                "bad-size message formats byte count with %lu cleanly");
+    vita_log_sync();
 }
 
 static void test_viewport_and_media_policy(void) {

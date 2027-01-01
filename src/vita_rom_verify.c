@@ -181,8 +181,8 @@ VitaRomStatus vita_rom_verify_buffer(const uint8_t *buf, size_t len,
     if (payload != DKC1_ROM_EXPECTED_SIZE) {
         local.status = VITA_ROM_BAD_SIZE;
         snprintf(local.message, sizeof(local.message),
-                 "invalid ROM size: got %zu bytes (expected %u bytes headerless)",
-                 payload, DKC1_ROM_EXPECTED_SIZE);
+                 "invalid ROM size: got %lu bytes (expected %u bytes headerless)",
+                 (unsigned long)payload, DKC1_ROM_EXPECTED_SIZE);
         if (result) *result = local;
         return local.status;
     }
@@ -206,9 +206,9 @@ VitaRomStatus vita_rom_verify_buffer(const uint8_t *buf, size_t len,
 
     local.status = VITA_ROM_OK;
     snprintf(local.message, sizeof(local.message),
-             "verified DKC1 %s (%zu bytes, region=0x%02X, NMI=$%06X%s)",
+             "verified DKC1 %s (%lu bytes, region=0x%02X, NMI=$%06X%s)",
              vita_rom_region_name(local.region),
-             payload,
+             (unsigned long)payload,
              (unsigned)local.header_region_code,
              (unsigned)local.nmi_vector_pc,
              local.stripped_copier_header ? ", stripped 512B copier header" : "");
@@ -279,11 +279,22 @@ VitaRomStatus vita_rom_load_and_verify(const char *path,
         return local.status;
     }
 
-    if (fread(buf, 1, (size_t)fsize, fp) != (size_t)fsize) {
+    /* Read in 256 KiB chunks to avoid large single-call sceIoRead storage issues on PS Vita */
+    const size_t total_to_read = (size_t)fsize;
+    size_t total_read = 0;
+    while (total_read < total_to_read) {
+        size_t chunk = total_to_read - total_read;
+        if (chunk > (256u * 1024u)) chunk = 256u * 1024u;
+        size_t got = fread(buf + total_read, 1, chunk, fp);
+        if (got == 0) break;
+        total_read += got;
+    }
+    if (total_read != total_to_read) {
         free(buf);
         fclose(fp);
         local.status = VITA_ROM_IO_ERROR;
-        snprintf(local.message, sizeof(local.message), "short read while loading %s", path);
+        snprintf(local.message, sizeof(local.message), "short read while loading %s (%lu/%lu bytes)",
+                 path, (unsigned long)total_read, (unsigned long)total_to_read);
         if (result) *result = local;
         return local.status;
     }

@@ -46,7 +46,7 @@ bool Dkc1SramLoad(Dkc1SramStore *store, uint8_t *ram, size_t size,
     memcpy(ram, loaded, size);
     memcpy(store->persisted, loaded, size);
     store->ready = true;
-    vita_log_info("SRAM loaded from %s (%zu bytes)", VITA_SAVE_PATH, size);
+    vita_log_info("SRAM loaded from %s (%lu bytes)", VITA_SAVE_PATH, (unsigned long)size);
     return true;
 }
 

@@ -161,6 +161,7 @@ int main(int argc, char **argv) {
         vita_log_tagged(VITA_LOG_WARN, VITA_BOTTLENECK_BANDWIDTH, "rom_verification_fallback_smoke",
                         "%s; running ROM-less bring-up workload", rom_res.message);
     }
+    vita_log_sync();
 
     /* Default aspect & PAL pacing based on verified ROM (or build target default) */
     bool default_widescreen = true;
@@ -195,11 +196,13 @@ int main(int argc, char **argv) {
     uint8_t *ppu_pixels = NULL;
     if (rom_status == VITA_ROM_OK && rom_data != NULL) {
         vita_log_info("Boot step: initializing SnesInit & Dkc1SramLoad...");
+        vita_log_sync();
         Dkc1VideoSetRom(rom_data, rom_size);
         if (SnesInit(rom_data, (int)rom_size) != NULL) {
             RtlSetAudioOutputRate((int)DKC1_SNES_AUDIO_RATE);
             char sram_err[192];
-            (void)Dkc1SramLoad(&sram_store, g_sram, (size_t)g_sram_size, sram_err, sizeof(sram_err));
+            bool sram_ok = Dkc1SramLoad(&sram_store, g_sram, (size_t)g_sram_size, sram_err, sizeof(sram_err));
+            vita_log_info("Boot step: SnesInit OK, Dkc1SramLoad=%s", sram_ok ? "OK" : sram_err);
             ppu_pixels = (uint8_t *)malloc((size_t)DKC1_SNES_MAX_WIDTH * DKC1_SNES_HEIGHT * 4u);
             if (ppu_pixels) {
                 vita_memory_note_ram_alloc((size_t)DKC1_SNES_MAX_WIDTH * DKC1_SNES_HEIGHT * 4u);
@@ -212,6 +215,7 @@ int main(int argc, char **argv) {
             vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_CPU, "snes_init_failed",
                             "SnesInit rejected verified ROM; falling back to smoke bring-up");
         }
+        vita_log_sync();
     }
 #endif
 #endif
@@ -401,8 +405,30 @@ int main(int argc, char **argv) {
         /* Present via native single-scene TBDR sceGxm (locked to 59.94 Hz vblank) */
         vita_gxm_present_frame(aspect_mode, scaling_mode);
         if (frame_clock.total_frames == 1u) {
-            vita_log_info("Boot complete: first frame presented (%ux%u, full_game=%s)",
+            vita_log_info("Boot complete: Frame 1 presented (%ux%u, full_game=%s)",
                           active_w, active_h, running_full_game ? "yes" : "smoke");
+            vita_log_sync();
+        } else if (frame_clock.total_frames == 60u) {
+            VitaAudioStats ast;
+            VitaGxmStats   gst;
+            VitaClockInfo  live_clk;
+            vita_audio_get_stats(&ast);
+            vita_gxm_get_stats(&gst);
+            vita_cpu_query_clocks(&live_clk);
+            vita_log_tagged(VITA_LOG_PERF, VITA_BOTTLENECK_CPU, "frame60_milestone",
+                            "fps=%.2f frame_ms=%.2f gxm_submit_us=%.1f audio_avg_us=%.1f audio_peak_us=%.1f ARM=%d MHz GPU=%d MHz aspect=%s filter=%s cadence=%s",
+                            frame_clock.ewma_fps,
+                            frame_clock.ewma_frame_ms,
+                            gst.last_present_us,
+                            ast.avg_frame_cost_us,
+                            ast.peak_frame_cost_us,
+                            live_clk.arm_mhz,
+                            live_clk.gpu_mhz,
+                            vita_aspect_mode_name(aspect_mode),
+                            vita_scaling_mode_name(scaling_mode),
+                            pal_cadence.enabled_50hz ? "50Hz_PAL_5:6" : "60Hz_1:1");
+            vita_memory_log_telemetry("frame60");
+            vita_log_sync();
         }
 
         /* Periodic telemetry */
@@ -412,15 +438,19 @@ int main(int argc, char **argv) {
             last_perf_log_us = now_us;
             VitaAudioStats ast;
             VitaGxmStats   gst;
+            VitaClockInfo  live_clk;
             vita_audio_get_stats(&ast);
             vita_gxm_get_stats(&gst);
+            vita_cpu_query_clocks(&live_clk);
             vita_log_tagged(VITA_LOG_PERF, VITA_BOTTLENECK_CPU, "frame_pacing_summary",
-                            "fps=%.2f frame_ms=%.2f gxm_submit_us=%.1f audio_avg_us=%.1f audio_peak_us=%.1f (budget<1000us) aspect=%s filter=%s cadence=%s",
+                            "fps=%.2f frame_ms=%.2f gxm_submit_us=%.1f audio_avg_us=%.1f audio_peak_us=%.1f (budget<1000us) ARM=%d MHz GPU=%d MHz aspect=%s filter=%s cadence=%s",
                             frame_clock.ewma_fps,
                             frame_clock.ewma_frame_ms,
                             gst.last_present_us,
                             ast.avg_frame_cost_us,
                             ast.peak_frame_cost_us,
+                            live_clk.arm_mhz,
+                            live_clk.gpu_mhz,
                             vita_aspect_mode_name(aspect_mode),
                             vita_scaling_mode_name(scaling_mode),
                             pal_cadence.enabled_50hz ? "50Hz_PAL_5:6" : "60Hz_1:1");

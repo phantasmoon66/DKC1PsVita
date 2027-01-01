@@ -96,8 +96,8 @@ bool vita_capture_save_png_bgrx(const char *path,
         free(raw);
         free(zbuf);
         vita_log_tagged(VITA_LOG_ERROR, VITA_BOTTLENECK_RAM, "png_capture_oom",
-                        "failed to allocate %zu bytes for %ux%u PNG capture",
-                        raw_size + zlib_size, width, height);
+                        "failed to allocate %lu bytes for %ux%u PNG capture",
+                        (unsigned long)(raw_size + zlib_size), width, height);
         return false;
     }
 
